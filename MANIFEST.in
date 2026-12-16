@@ -1,0 +1,7 @@
+include LICENSE build_dist.py README.md VALIDATION.md pyproject.toml config/defaults.toml benchmarks/tier1/phase21.sha256
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include docs *.md
+global-exclude *.pyc
+prune runs
+prune .git

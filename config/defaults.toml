@@ -1,0 +1,116 @@
+[evidence]
+min_mapq = 30
+anchor_bp = 10
+max_anchor_edits = 1
+gap_bp = 20
+min_base_quality = 5
+quality_flank_bp = 2
+homopolymer_min_length = 5
+competitor_score_ratio = 0.95
+
+[evidence.ont]
+max_anchor_edits = 3
+
+[evidence.illumina_wgs]
+max_anchor_edits = 1
+min_base_quality = 10
+
+[evidence.illumina_rnaseq]
+max_anchor_edits = 1
+min_base_quality = 10
+
+[thresholds]
+min_effective_depth = 20
+min_per_strand = 5
+min_raw_for_mapping = 10
+max_low_mapq_fraction = 0.30
+max_competing_fraction = 0.20
+collapse_depth_ratio = 1.80
+true_lof_min_fraction = 0.90
+true_lof_min_per_strand_fraction = 0.80
+het_min_fraction = 0.25
+het_max_fraction = 0.75
+het_min_combined_fraction = 0.90
+het_min_per_allele = 6
+het_min_per_allele_per_strand = 2
+het_min_fisher_p = 0.01
+het_max_strand_af_delta = 0.25
+max_anchor_failure_fraction = 0.25
+# Only the explicit conflict_veto_only ablation can waive an inconclusive
+# ONT vote. It never disables the coverage, noise or safety guards.
+ont_long_hp_policy = "require_agreement"
+ont_long_hp_min_length = 5
+single_platform_hifi_min_effective_depth = 35
+single_platform_hifi_min_rescue_fraction = 0.95
+single_platform_hifi_min_rescue_per_strand_fraction = 0.90
+single_platform_hifi_min_rescue_homopolymer_fraction = 0.90
+single_platform_hifi_min_rescue_homopolymer_per_strand_fraction = 0.85
+single_platform_hifi_allow_homopolymer = false
+
+[thresholds.hifi]
+# Local ambiguity is recurrent if both strand and aggregate cutoffs pass,
+# or one strand alone supplies the extreme fraction of ALL called molecules.
+local_ambiguous_min_per_strand = 1
+local_ambiguous_min_total = 3
+local_ambiguous_min_fraction = 0.05
+local_ambiguous_single_strand_fraction = 0.15
+max_noisy_fraction = 0.10
+min_rescue_fraction = 0.95
+min_rescue_homopolymer_fraction = 0.90
+min_rescue_per_strand_fraction = 0.90
+min_rescue_homopolymer_per_strand_fraction = 0.85
+# LOF / called. Non-restoration includes noisy molecules among anchored reads.
+max_lof_upper = 0.10
+max_non_restoration_upper = 0.15
+max_homopolymer_non_restoration_upper = 0.20
+# The same one-sided confidence level applies to both HiFi bounds.
+non_restoration_confidence = 0.95
+lof_veto_min_total = 3
+lof_veto_min_per_strand = 1
+lof_veto_min_fraction = 0.05
+
+[thresholds.ont]
+local_ambiguous_min_per_strand = 2
+local_ambiguous_min_total = 4
+local_ambiguous_min_fraction = 0.15
+local_ambiguous_single_strand_fraction = 0.25
+max_noisy_fraction = 0.30
+min_rescue_fraction = 0.85
+min_rescue_homopolymer_fraction = 0.75
+min_rescue_per_strand_fraction = 0.80
+min_rescue_homopolymer_per_strand_fraction = 0.70
+max_lof_fraction_for_rescue = 0.10
+# Compare the rescue fraction to the largest competing category. When distinct
+# other alleles are unavailable, conservatively treat 'other' as one allele.
+min_rescue_peak_margin = 0.50
+lof_veto_min_total = 4
+lof_veto_min_per_strand = 2
+lof_veto_min_fraction = 0.10
+
+[thresholds.illumina_wgs]
+local_ambiguous_min_per_strand = 1
+local_ambiguous_min_total = 3
+local_ambiguous_min_fraction = 0.05
+local_ambiguous_single_strand_fraction = 0.15
+max_noisy_fraction = 0.10
+min_rescue_fraction = 0.95
+min_rescue_homopolymer_fraction = 0.90
+min_rescue_per_strand_fraction = 0.90
+min_rescue_homopolymer_per_strand_fraction = 0.85
+lof_veto_min_total = 3
+lof_veto_min_per_strand = 1
+lof_veto_min_fraction = 0.05
+
+[thresholds.illumina_rnaseq]
+local_ambiguous_min_per_strand = 1
+local_ambiguous_min_total = 3
+local_ambiguous_min_fraction = 0.05
+local_ambiguous_single_strand_fraction = 0.15
+max_noisy_fraction = 0.10
+min_rescue_fraction = 0.95
+min_rescue_homopolymer_fraction = 0.90
+min_rescue_per_strand_fraction = 0.90
+min_rescue_homopolymer_per_strand_fraction = 0.85
+lof_veto_min_total = 3
+lof_veto_min_per_strand = 1
+lof_veto_min_fraction = 0.05

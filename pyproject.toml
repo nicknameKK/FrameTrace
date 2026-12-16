@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frametrace"
+version = "2.1.0"
+description = "Read-only, transcript-aware auditing of candidate coding disruptions"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "KAI XIA"}]
+requires-python = ">=3.11"
+dependencies = ["pysam>=0.22"]
+
+[project.urls]
+Repository = "https://github.com/nicknameKK/FrameTrace"
+Issues = "https://github.com/nicknameKK/FrameTrace/issues"
+
+[project.optional-dependencies]
+genetic-codes = ["biopython>=1.80"]
+
+[project.scripts]
+frametrace = "frametrace.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.data-files]
+"share/frametrace" = ["config/defaults.toml"]
