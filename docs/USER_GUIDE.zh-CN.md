@@ -91,6 +91,8 @@ ptc:101:ptc:t	ptc	100	TAG	.	ptc	t
 
 ## 读懂审核报告
 
+在当前开发版源码中，`audit` 会把候选表保留在内存中，再按输入顺序逐条写入 TSV 和 JSON。多份 BAM 使用同一条参考序列时，程序只计算一次该序列的 M5 摘要，仍会逐份核对 BAM。请在输出目录的上一级预留足够空间。所有报告和校验文件写完后，程序才会生成最终目录。
+
 先查看 `audit.tsv` 每行的 `label` 与 `reason_code`，再从 `audit.json` 对应记录的 `details.policy_block`（如有）、`details.platforms` 和 `platform_evidence` 检查原因。
 
 |标签|解释|

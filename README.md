@@ -2,7 +2,7 @@
 
 A read-only command-line auditor for suspected coding frameshifts and premature stops in genome assemblies. FrameTrace compares molecule-level DNA support, coding-frame recovery and local homopolymers. Every supplied candidate gets one of six decisions, including explicit abstentions. Input sequences are never polished or rewritten.
 
-[中文使用指南](docs/USER_GUIDE.zh-CN.md) · [CLI reference](docs/CLI_REFERENCE.md) · [Validation and limits](VALIDATION.md)
+[中文使用指南](docs/USER_GUIDE.zh-CN.md) · [CLI reference](docs/CLI_REFERENCE.md) · [Validation and limits](VALIDATION.md) · [Changelog](https://github.com/nicknameKK/FrameTrace/blob/main/CHANGELOG.md)
 
 ## Install
 

@@ -84,6 +84,8 @@ For a contiguous PTC with unspecified ALT, a restoring codon must differ at one 
 
 ## audit
 
+In the development source, `audit` keeps the candidate list in memory and writes each result to TSV and JSON in input order. It checks every BAM against the reference and reuses a computed reference M5 digest across BAMs in that run. The parent directory needs room for the full report set. The final directory appears after all reports and checksums have been written.
+
 ```text
 frametrace audit --fasta FILE --candidates TSV --bam PLATFORM=FILE --out-dir DIR
                  [--bam PLATFORM=FILE ...] [--fasta-index FILE]

@@ -8,11 +8,10 @@ import re
 import shlex
 import sys
 import tomllib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
-
-import pysam
+from tempfile import TemporaryDirectory
 
 from . import __version__, score
 from .evidence import collect_evidence, evidence_dict
@@ -22,22 +21,33 @@ from .triage import classify
 
 CANDIDATE_FIELDS = ("id", "chrom", "start", "ref", "alt", "kind", "transcript", "strand", "metadata")
 PLATFORMS = ("hifi", "ont", "illumina_wgs", "illumina_rnaseq")
+# Parallel filesystems can advertise a 16 MiB block size for every open file.
+IO_BUFFER = 256 * 1024
 
 
 def sha256(path):
-    with Path(path).open("rb") as handle:
+    with Path(path).open("rb", buffering=IO_BUFFER) as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _tsv_writer(handle, fields):
+    writer = csv.DictWriter(handle, fields, delimiter="\t", lineterminator="\n")
+    writer.writeheader()
+    return writer
+
+
 def tsv(path, fields, rows):
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fields, delimiter="\t", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
+    with path.open("w", encoding="utf-8", newline="", buffering=IO_BUFFER) as handle:
+        _tsv_writer(handle, fields).writerows(rows)
+
+
+def _write_text(path, text):
+    with path.open("w", encoding="utf-8", buffering=IO_BUFFER) as handle:
+        handle.write(text)
 
 
 def json_file(path, value):
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    _write_text(path, json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
 def normalize_candidate_fields(candidate):
@@ -50,7 +60,7 @@ def normalize_candidate_fields(candidate):
 
 def read_candidates(path):
     seen = set()
-    with path.open(encoding="utf-8-sig", newline="") as handle:
+    with path.open(encoding="utf-8-sig", newline="", buffering=IO_BUFFER) as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         required = set(CANDIDATE_FIELDS[:-2])
         if not required.issubset(reader.fieldnames or []):
@@ -86,17 +96,19 @@ def build_manifest(out, assets):
     tsv(out / "INPUT_MANIFEST.tsv", ("role", "path", "bytes", "sha256"), rows)
 
 
-def finish(out, assets, parameters, log):
+def finish(out, assets, parameters, log, *, announce=True):
     build_manifest(out, assets)
     json_file(out / "PARAMETERS.json", parameters)
-    (out / "run.log").write_text(log + "\n", encoding="utf-8")
+    _write_text(out / "run.log", log + "\n")
     files = sorted(path for path in out.iterdir() if path.is_file() and path.name != "SHA256SUMS.txt")
-    (out / "SHA256SUMS.txt").write_text(
-        "".join(f"{sha256(path)}  {path.name}\n" for path in files), encoding="utf-8")
-    print(log)
+    _write_text(out / "SHA256SUMS.txt", "".join(f"{sha256(path)}  {path.name}\n" for path in files))
+    if announce:
+        print(log)
 
 
 def base_parameters(args):
+    import pysam
+
     return {"command": args.command, "frametrace": __version__,
             "python": platform.python_version(), "pysam": pysam.__version__}
 
@@ -163,7 +175,7 @@ def _strips_competition(program, options):
     return False
 
 
-def check_alignment(bam, fasta, candidates, platform=None):
+def check_alignment(bam, fasta, candidates, platform=None, *, reference_md5=None):
     refs = dict(zip(bam.references, bam.lengths))
     reference = dict(zip(fasta.references, fasta.lengths))
     header = bam.header.to_dict()
@@ -184,11 +196,17 @@ def check_alignment(bam, fasta, candidates, platform=None):
         if (tool == "minimap2" or platform == "illumina_wgs") and _strips_competition(tool, options):
             raise ValueError(f"BAM records disabled/filtered competition; retain competing alignments: {bam.filename!r}")
     by_name = {entry["SN"]: entry["M5"] for entry in header.get("SQ", []) if "M5" in entry}
+    # Cache the FASTA digest only within this audit. Each BAM still has to match.
+    if reference_md5 is None:
+        reference_md5 = {}
     for chrom in sorted((set(refs) if short_reads else {c.chrom for c in candidates}) & by_name.keys()):
-        digest = hashlib.md5(usedforsecurity=False)
-        for start in range(0, reference[chrom], 1_000_000):
-            digest.update(fasta.fetch(chrom, start, min(start + 1_000_000, reference[chrom])).upper().encode("ascii"))
-        if digest.hexdigest() != by_name[chrom].lower():
+        if chrom not in reference_md5:
+            digest = hashlib.md5(usedforsecurity=False)
+            for start in range(0, reference[chrom], 1_000_000):
+                end = min(start + 1_000_000, reference[chrom])
+                digest.update(fasta.fetch(chrom, start, end).upper().encode("ascii"))
+            reference_md5[chrom] = digest.hexdigest()
+        if reference_md5[chrom] != by_name[chrom].lower():
             raise ValueError(f"BAM @SQ M5 disagrees with FASTA for {chrom}: {bam.filename!r}")
     if any(candidate.chrom not in refs for candidate in candidates):
         raise ValueError(f"BAM @SQ is missing one or more candidate contigs: {bam.filename!r}")
@@ -197,6 +215,8 @@ def check_alignment(bam, fasta, candidates, platform=None):
 
 
 def run_scan(args):
+    import pysam
+
     index, assets = reference_assets(args)
     with pysam.FastaFile(str(args.fasta), filepath_index=str(index)) as fasta:
         rows, unresolved = scan_candidates(args.gff, fasta, translation_table=args.translation_table)
@@ -216,10 +236,62 @@ def run_scan(args):
            f"scan: {len(rows)} localized candidates; {len(unresolved)} unlocalized records")
 
 
+def _audit_rows(candidates, fasta, handles, config, depths):
+    for candidate in candidates:
+        evidence = [collect_evidence(candidate, fasta, bam, name, config, depths.get(name))
+                    for name, bam in handles.items()]
+        call = classify(evidence, any(item.homopolymer for item in evidence), config,
+                        event_is_indel=any(item.homopolymer_indel for item in evidence))
+        yield {**asdict(candidate), **asdict(call),
+               "homopolymer_length": max(item.homopolymer_length for item in evidence),
+               "platform_evidence": {item.platform: evidence_dict(item) for item in evidence}}
+
+
+@contextmanager
+def _audit_output(out):
+    """Only publish the complete directory after closing inputs and hashing all reports."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent, prefix=".frametrace-") as tmp:
+        staging = Path(tmp) / "audit"
+        staging.mkdir()
+        yield staging
+        if out.exists() or out.is_symlink():
+            raise FileExistsError(f"output directory already exists: {out}")
+        staging.rename(out)
+
+
+def _write_audit(out, rows):
+    """Stream both reports in input order into the staging directory."""
+    fields = (*CANDIDATE_FIELDS, "label", "reason_code", "subtype", "homopolymer_length",
+              "details", "platform_evidence")
+    table, report = out / "audit.tsv", out / "audit.json"
+    with (
+        table.open("x", encoding="utf-8", newline="", buffering=IO_BUFFER) as handle,
+        report.open("x", encoding="utf-8", buffering=IO_BUFFER) as stream,
+    ):
+        writer = _tsv_writer(handle, fields)
+        stream.write("[")
+        first = True
+        for row in rows:
+            writer.writerow({
+                key: json.dumps(value, sort_keys=True, allow_nan=False) if isinstance(value, dict)
+                else "." if key == "alt" and value is None else value
+                for key, value in row.items() if key in fields
+            })
+            # Match json.dumps(rows, indent=2) byte for byte, including the empty array.
+            encoded = json.dumps(row, indent=2, sort_keys=True, allow_nan=False)
+            stream.write("\n  " if first else ",\n  ")
+            stream.write(encoded.replace("\n", "\n  "))
+            first = False
+        stream.write("]\n" if first else "\n]\n")
+
+
 def run_audit(args):
+    import pysam
+
     index, assets = reference_assets(args)
     config_file = config_path(args.config)
-    with config_file.open("rb") as handle:
+    with config_file.open("rb", buffering=IO_BUFFER) as handle:
         config = tomllib.load(handle)
     candidates = list(read_candidates(args.candidates))
     bams = as_platform_pairs(args.bam, "--bam")
@@ -234,41 +306,28 @@ def run_audit(args):
     depths = {name: float(value) for name, value in as_platform_pairs(args.baseline_depth, "--baseline-depth").items()}
     if any(name not in bams or not 0 < depth < float("inf") for name, depth in depths.items()):
         raise ValueError("baseline depths must be positive finite numbers for requested platforms")
-    results = []
-    with ExitStack() as stack:
-        fasta = stack.enter_context(pysam.FastaFile(str(args.fasta), filepath_index=str(index)))
-        for candidate in candidates:
-            check_reference(candidate, fasta)
-        handles, checks = {}, {}
-        for name, filename in sorted(bams.items()):
-            bam_path = Path(filename)
-            idx = bam_index(bam_path)
-            if idx is None:
-                raise ValueError(f"no BAI or CSI found for {filename}")
-            handle = stack.enter_context(pysam.AlignmentFile(str(bam_path), "rb", require_index=True,
-                                                              index_filename=str(idx)))
-            checks[name] = check_alignment(handle, fasta, candidates, name)
-            handles[name] = handle
-            assets.extend(((f"{name}_bam", bam_path), (f"{name}_bam_index", idx)))
-        for candidate in candidates:
-            evidence = [collect_evidence(candidate, fasta, bam, name, config, depths.get(name))
-                        for name, bam in handles.items()]
-            call = classify(evidence, any(item.homopolymer for item in evidence), config,
-                            event_is_indel=any(item.homopolymer_indel for item in evidence))
-            results.append({**asdict(candidate), **asdict(call),
-                            "homopolymer_length": max(item.homopolymer_length for item in evidence),
-                            "platform_evidence": {item.platform: evidence_dict(item) for item in evidence}})
-    args.out_dir.mkdir(parents=True)
-    fields = (*CANDIDATE_FIELDS, "label", "reason_code", "subtype", "homopolymer_length",
-              "details", "platform_evidence")
-    tsv(args.out_dir / "audit.tsv", fields, [
-        {key: json.dumps(value, sort_keys=True, allow_nan=False) if isinstance(value, dict)
-         else "." if key == "alt" and value is None else value
-         for key, value in row.items() if key in fields} for row in results])
-    json_file(args.out_dir / "audit.json", results)
-    finish(args.out_dir, [*assets, ("candidates", args.candidates), ("threshold_config", config_file)],
-           {**base_parameters(args), "thresholds": config, "baseline_depth": depths, "alignment_checks": checks},
-           f"audit: {len(results)} candidate rows; platforms {', '.join(sorted(bams))}")
+    log = f"audit: {len(candidates)} candidate rows; platforms {', '.join(sorted(bams))}"
+    with _audit_output(args.out_dir) as staging:
+        with ExitStack() as stack:
+            fasta = stack.enter_context(pysam.FastaFile(str(args.fasta), filepath_index=str(index)))
+            for candidate in candidates:
+                check_reference(candidate, fasta)
+            handles, checks, reference_md5 = {}, {}, {}
+            for name, filename in sorted(bams.items()):
+                bam_path = Path(filename)
+                idx = bam_index(bam_path)
+                if idx is None:
+                    raise ValueError(f"no BAI or CSI found for {filename}")
+                handle = stack.enter_context(pysam.AlignmentFile(str(bam_path), "rb", require_index=True,
+                                                                  index_filename=str(idx)))
+                checks[name] = check_alignment(handle, fasta, candidates, name, reference_md5=reference_md5)
+                handles[name] = handle
+                assets.extend(((f"{name}_bam", bam_path), (f"{name}_bam_index", idx)))
+            _write_audit(staging, _audit_rows(candidates, fasta, handles, config, depths))
+        finish(staging, [*assets, ("candidates", args.candidates), ("threshold_config", config_file)],
+               {**base_parameters(args), "thresholds": config, "baseline_depth": depths, "alignment_checks": checks},
+               log, announce=False)
+    print(log)
 
 
 def run_benchmark(args):
@@ -317,6 +376,10 @@ def main(argv=None):
     args = cli.parse_args(argv)
     if args.out_dir.exists():
         cli.error(f"output directory already exists: {args.out_dir}")
+    try:
+        import pysam
+    except ImportError as error:
+        cli.error(f"pysam>=0.22 is required to run {args.command}: {error}")
     try:
         return args.action(args) or 0
     except (OSError, ValueError, KeyError, pysam.SamtoolsError) as error:
